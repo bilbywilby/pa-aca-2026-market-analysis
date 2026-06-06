@@ -1,0 +1,743 @@
+import { useState } from "react";
+
+// ─── Data ────────────────────────────────────────────────────────────────────
+
+const RIGHTS = [
+  {
+    id: 1,
+    icon: "⏱",
+    name: "Timely Claim Payment",
+    basis: "Pa. Ins. Code § 3803 / Act 146 of 2022",
+    plain:
+      "Non-disputed claims must be paid or acknowledged within statutory deadlines. Pennsylvania Act 146 also mandates a 45-day maximum turnaround for state-administered external reviews of any insurance denial—and current data shows those reviews reverse carrier decisions 42% of the time.",
+    redFlag: "Check arriving more than 30 days after a clean claim submission, or an external review that drags past 45 days without a ruling.",
+  },
+  {
+    id: 2,
+    icon: "📋",
+    name: "Clear, Specific Denial Reasons",
+    basis: "Pa. Ins. Code § 3805; ACA § 2719",
+    plain:
+      "Every denial letter must state the exact policy provision relied upon AND the medical-necessity rationale. A generic 'service not covered' notice is not legally sufficient.",
+    redFlag: "Any denial letter that cites no specific policy language or only says 'not medically necessary' without clinical detail.",
+  },
+  {
+    id: 3,
+    icon: "🌐",
+    name: "Accurate Provider Directories (No Ghost Networks)",
+    basis: "Federal No Surprises Act (90-day verification mandate); 28 Pa. Code § 9.725",
+    plain:
+      "Carriers must verify their provider directories every 90 days. A Pennsylvania Insurance Department audit found 87% of listings contained at least one inaccuracy, and only 1 in 7 listed mental-health providers could actually see patients. If a directory error sends you out-of-network, you pay only in-network cost-sharing.",
+    redFlag: "Calling a listed in-network provider and learning they retired, left the plan, or have a 33-day wait for behavioral health (the PA average).",
+  },
+  {
+    id: 4,
+    icon: "🛑",
+    name: "Protection from Surprise / Balance Bills",
+    basis: "Federal No Surprises Act; 28 Pa. Code § 9.725 (Hold-Harmless); Pennsylvania Act 252 of 2023",
+    plain:
+      "You can only be billed in-network rates for emergency care and most ancillary services (radiology, anesthesiology, pathology) at in-network facilities. Act 252 requires providers to disclose their network status in writing before non-emergency care. If they skip that step, any resulting balance bill is presumed illegal.",
+    redFlag: "A bill for out-of-network pathology or anesthesiology tacked onto an in-network surgery, or a provider who never gave you written network-status notice.",
+  },
+  {
+    id: 5,
+    icon: "🔒",
+    name: "Privacy & Data Security",
+    basis: "HIPAA 45 C.F.R. § 164; Pennsylvania Act 2 of 2023 (Insurance Data Security Act)",
+    plain:
+      "Insurance carriers must run a formal written information-security program and notify the Insurance Commissioner within five business days of any reportable cybersecurity event. Your health records cannot be shared beyond permitted parties.",
+    redFlag: "A breach notice that arrives weeks after an incident, or evidence that records reached unintended recipients.",
+  },
+  {
+    id: 6,
+    icon: "💊",
+    name: "Pharmacy Benefit Transparency & No Clawbacks",
+    basis: "Pennsylvania Act 77 of 2024 (Pharmacy Benefit Reform Act)",
+    plain:
+      "As of April 1, 2026, Pharmacy Benefit Managers (PBMs) must file annual network-adequacy reports and are prohibited from clawbacks—the practice of demanding a copay higher than the drug's actual cost. By July 1 annually, PBMs must disclose all manufacturer rebates.",
+    redFlag: "Paying a copay for a generic that exceeds the retail cash price, or a rural pharmacy disappearing from your plan's network without notice.",
+  },
+  {
+    id: 7,
+    icon: "🧬",
+    name: "Biomarker Testing Coverage",
+    basis: "Pennsylvania Act 39 of 2024",
+    plain:
+      "Clinically proven biomarker tests—used heavily in cancer care—must be covered by state-regulated commercial plans and Medicaid. Insurers cannot label a test 'experimental' to dodge this requirement once clinical validity is established.",
+    redFlag: "A denial of a biomarker test used for oncology staging or targeted therapy selection, citing 'experimental' status.",
+  },
+];
+
+const REDFLAGS = [
+  {
+    area: "Claims & EOBs",
+    green: "Payment within statutory deadline; itemized Explanation of Benefits; interest paid on late claims",
+    red: "Payment arriving 30+ days late; EOB missing CPT codes or adjustment codes; no response to claim submission",
+  },
+  {
+    area: "Denial Letters",
+    green: "Specific policy section cited; medical-necessity criteria quoted; clear appeal instructions with deadlines",
+    red: "Generic 'not covered' language; no clinical rationale; no mention of your right to appeal or request external review",
+  },
+  {
+    area: "Provider Directory",
+    green: "Directory updated within last 90 days; provider answers phone and confirms they accept your plan",
+    red: "Listed provider is retired, deceased, or left the network; phone number wrong; 'ghost' specialist masking a network-adequacy violation",
+  },
+  {
+    area: "Billing & Balance Bills",
+    green: "In-network facility bills show only your plan's cost-sharing; Act 252 disclosure form signed before care",
+    red: "Separate bill from anesthesiologist or radiologist at an in-network facility; no written network-status notice before a procedure",
+  },
+  {
+    area: "GLP-1 / Specialty Drugs",
+    green: "Prior-authorization decision within plan's stated timeline; step-therapy criteria disclosed up front",
+    red: "PA demand for BMI documentation above the plan's published threshold; step-therapy requirement not disclosed in the Evidence of Coverage",
+  },
+  {
+    area: "Mental Health Parity (MHPAEA)",
+    green: "Same prior-auth hurdles for behavioral health as for equivalent medical/surgical services",
+    red: "More frequent treatment-limit reviews for therapy than for physical PT; stricter session caps for mental health",
+  },
+  {
+    area: "Privacy & Security",
+    green: "Encrypted portal; five-business-day breach notification to PID; breach notice to you within required window",
+    red: "Breach notice delayed weeks after incident; health records emailed to wrong party; no written security program on file",
+  },
+];
+
+const SCENARIOS = [
+  {
+    scenario: "Your wellness visit results in a surprise bill",
+    detail:
+      "You went for a routine physical covered at 100%. Your doctor noted your blood pressure. The claim came back with a deductible charge because the visit was recoded 'diagnostic.'",
+    violation: "Preventive-to-Diagnostic billing trap; potential ACA § 2713 violation",
+    request:
+      "\"Please provide the specific CPT and ICD-10 codes used for my [DATE] visit and the clinical rationale for reclassifying it from preventive (Z00.00) to diagnostic. I am invoking my right to an internal appeal under my Evidence of Coverage, Section [X].\"",
+    next: "Internal appeal → cite ACA § 2713 and 28 Pa. Code § 9.725 → external review under Act 146 if denied",
+  },
+  {
+    scenario: "An out-of-network bill arrives after an in-network surgery",
+    detail:
+      "Your surgery was at an in-network hospital, but a separate bill appeared for the anesthesiologist or radiologist.",
+    violation: "No Surprises Act; 28 Pa. Code § 9.725 hold-harmless; potentially Act 252 if no network-status disclosure was given",
+    request:
+      "\"This ancillary service was rendered at an in-network facility during a covered procedure. Under the No Surprises Act and 28 Pa. Code § 9.725, I am liable only for in-network cost-sharing. Please reprocess the claim accordingly and cease any collection activity.\"",
+    next: "If insurer refuses, file an IDR (Independent Dispute Resolution) case—filing fee is $210. Providers win 88% of IDR cases, but so do patients when the insurer is processing at the wrong rate.",
+  },
+  {
+    scenario: "Your GLP-1 medication (Wegovy, Zepbound) is denied",
+    detail:
+      "Your doctor prescribed a GLP-1 agonist and the carrier denied it, citing 'prior authorization not met.'",
+    violation: "Possible Act 146 violation if denial letter lacks specific clinical criteria; step-therapy rules must be disclosed in advance",
+    request:
+      "\"Please provide the complete prior-authorization criteria, including the specific BMI threshold and comorbidity requirements your plan applies, and identify which criteria my documentation failed to satisfy. I am requesting an expedited internal appeal and, if denied, an external review under Act 146.\"",
+    next: "Pennsylvania Act 146 external reviews currently reverse 42% of carrier denials. Collect your prescriber's clinical notes showing BMI, comorbidities (hypertension, sleep apnea, cardiovascular disease), and any prior step-therapy failures.",
+  },
+  {
+    scenario: "You call a listed mental-health provider and can't get an appointment",
+    detail:
+      "Every in-network therapist you've contacted is full, retired, or not in your plan—yet the directory shows dozens of options.",
+    violation: "Ghost network / provider-directory inaccuracy; No Surprises Act 90-day verification mandate; 2026 network adequacy standards (30-mile / 10-business-day behavioral health wait-time rule)",
+    request:
+      "\"I have been unable to reach an in-network behavioral health provider within the federally mandated 30-mile / 10-business-day standard despite multiple attempts [list dates and providers]. I am requesting that my plan authorize out-of-network care at in-network rates due to documented network inadequacy, and I am filing a directory-inaccuracy complaint with the Pennsylvania Insurance Department.\"",
+    next: "File a PID complaint (1-877-881-6388). The PID issued 12 network corrective actions in Q1 2026 alone and is exploring $10,000-per-violation fines. You may also trigger an IDR filing citing network inadequacy.",
+  },
+  {
+    scenario: "Your pharmacy copay exceeds the drug's cash price (clawback)",
+    detail:
+      "You paid a $45 copay for a generic, but the pharmacist told you the cash price is $12.",
+    violation: "Pennsylvania Act 77 of 2024 (Pharmacy Benefit Reform Act) — PBM clawback prohibition",
+    request:
+      "\"My copay of $[AMOUNT] for [DRUG] on [DATE] exceeds the drug's documented retail price of $[LOWER AMOUNT]. Under Pennsylvania Act 77 of 2024, this constitutes a prohibited clawback. Please reprocess and refund the overcharge.\"",
+    next: "File a complaint with the Pennsylvania Insurance Department. Act 77 requires PBMs to register with the PID; unregistered PBMs operating in PA are themselves a violation.",
+  },
+  {
+    scenario: "You receive no breach notice after a cyber incident",
+    detail:
+      "You learn through news coverage that your insurer suffered a data breach weeks ago and have received no notification.",
+    violation: "Pennsylvania Act 2 of 2023 (Insurance Data Security Act) — five-business-day notice to Insurance Commissioner required",
+    request:
+      "\"I am requesting written confirmation of whether my records were affected by the [DATE] cybersecurity incident reported in [SOURCE], a copy of any breach notice filed with the Pennsylvania Insurance Commissioner, and your plan's corrective action timeline.\"",
+    next: "File a complaint with PID and a separate complaint with the HHS Office for Civil Rights (OCR) at hhs.gov/ocr if PHI was involved.",
+  },
+];
+
+const RESOURCES = [
+  {
+    org: "Pennsylvania Insurance Department (PID)",
+    service: "File complaints, verify carrier licenses, request external reviews",
+    phone: "1-877-881-6388 (M–F, 8 AM–5 PM ET)",
+    web: "https://www.insurance.pa.gov",
+  },
+  {
+    org: "Pennie (PA Health Exchange)",
+    service: "Enrollment help, subsidy eligibility, plan comparisons",
+    phone: "1-844-844-8040 (M–F, 8 AM–8 PM ET)",
+    web: "https://pennie.com",
+  },
+  {
+    org: "PA Health Law Project",
+    service: "Free legal help for Medicaid, CHIP, and marketplace coverage issues",
+    phone: "1-800-274-3258",
+    web: "https://www.healthlawpa.org",
+  },
+  {
+    org: "CMS (Medicare & Medicaid Helpline)",
+    service: "Federal oversight, IDR information, Medicare appeals",
+    phone: "1-800-633-4227 (1-800-MEDICARE, 24/7)",
+    web: "https://www.cms.gov",
+  },
+  {
+    org: "HHS Office for Civil Rights (HIPAA)",
+    service: "Privacy breach complaints",
+    phone: "1-800-368-1019",
+    web: "https://www.hhs.gov/ocr",
+  },
+  {
+    org: "Patient Advocate Foundation",
+    service: "Case management, appeals support, financial aid navigation",
+    phone: "1-800-532-5274 (M–F, 8 AM–8 PM ET)",
+    web: "https://www.patientadvocate.org",
+  },
+  {
+    org: "PA Attorney General — Consumer Protection",
+    service: "Deceptive marketing, clawbacks, fraud",
+    phone: "1-800-441-2555",
+    web: "https://www.attorneygeneral.gov",
+  },
+];
+
+// ─── Component ────────────────────────────────────────────────────────────────
+
+export default function PAInsuranceGuide() {
+  const [activeTab, setActiveTab] = useState("rights");
+  const [expandedRight, setExpandedRight] = useState(null);
+  const [expandedScenario, setExpandedScenario] = useState(null);
+
+  const tabs = [
+    { id: "rights", label: "Your Rights" },
+    { id: "redflags", label: "Red-Flag Checker" },
+    { id: "scenarios", label: "What To Do" },
+    { id: "resources", label: "Get Help" },
+  ];
+
+  return (
+    <div style={{
+      minHeight: "100vh",
+      background: "linear-gradient(135deg, #0a1628 0%, #0d2145 40%, #091830 100%)",
+      fontFamily: "'Georgia', 'Times New Roman', serif",
+      color: "#e8dcc8",
+      padding: "0",
+    }}>
+      {/* ── Header ── */}
+      <header style={{
+        background: "linear-gradient(90deg, #c8960c 0%, #e8b820 50%, #c8960c 100%)",
+        padding: "2px 0",
+      }}>
+        <div style={{
+          background: "linear-gradient(135deg, #0a1628 0%, #112244 100%)",
+          padding: "2.5rem 2rem 2rem",
+          textAlign: "center",
+          borderBottom: "3px solid #c8960c",
+          position: "relative",
+          overflow: "hidden",
+        }}>
+          {/* Background seal watermark */}
+          <div style={{
+            position: "absolute",
+            top: "50%", left: "50%",
+            transform: "translate(-50%,-50%)",
+            width: "320px", height: "320px",
+            borderRadius: "50%",
+            border: "2px solid rgba(200,150,12,0.08)",
+            boxShadow: "0 0 0 12px rgba(200,150,12,0.04), 0 0 0 24px rgba(200,150,12,0.02)",
+            pointerEvents: "none",
+          }} />
+          <div style={{
+            display: "inline-block",
+            background: "rgba(200,150,12,0.15)",
+            border: "1px solid rgba(200,150,12,0.4)",
+            borderRadius: "4px",
+            padding: "4px 16px",
+            fontSize: "11px",
+            letterSpacing: "3px",
+            textTransform: "uppercase",
+            color: "#c8960c",
+            marginBottom: "1rem",
+          }}>
+            Commonwealth of Pennsylvania · June 2026
+          </div>
+          <h1 style={{
+            fontSize: "clamp(1.6rem, 4vw, 2.8rem)",
+            fontWeight: "700",
+            color: "#f0e0a0",
+            margin: "0 0 0.5rem",
+            lineHeight: "1.2",
+            textShadow: "0 2px 20px rgba(200,150,12,0.3)",
+            letterSpacing: "-0.5px",
+          }}>
+            Pennsylvania Health Insurance
+          </h1>
+          <h2 style={{
+            fontSize: "clamp(1rem, 2.5vw, 1.5rem)",
+            fontWeight: "400",
+            color: "#c8960c",
+            margin: "0 0 1.2rem",
+            letterSpacing: "1px",
+          }}>
+            Consumer Rights & Self-Defense Guide
+          </h2>
+          <p style={{
+            maxWidth: "640px",
+            margin: "0 auto",
+            fontSize: "0.95rem",
+            color: "#b0c0d8",
+            lineHeight: "1.7",
+          }}>
+            Plain-language guidance on your legal rights—so you can spot violations, push back on bad bills, and know exactly where to call for help. No legalese. No guesswork.
+          </p>
+
+          {/* 2026 alert banner */}
+          <div style={{
+            marginTop: "1.5rem",
+            background: "rgba(220,80,50,0.15)",
+            border: "1px solid rgba(220,80,50,0.5)",
+            borderRadius: "6px",
+            padding: "0.75rem 1.25rem",
+            maxWidth: "700px",
+            margin: "1.5rem auto 0",
+            textAlign: "left",
+          }}>
+            <span style={{ color: "#ff7755", fontWeight: "700", fontSize: "0.85rem", letterSpacing: "1px" }}>
+              ⚠ 2026 MARKET ALERT
+            </span>
+            <p style={{ margin: "4px 0 0", fontSize: "0.88rem", color: "#d0b898", lineHeight: "1.6" }}>
+              Federal enhanced premium subsidies expired December 31, 2025. Average net premiums rose <strong style={{ color: "#f0c060" }}>102%</strong> for many Pennsylvanians. The PID approved a <strong style={{ color: "#f0c060" }}>21.5% average gross rate increase</strong>. Ghost networks, GLP-1 denials, and balance billing complaints have surged. Your rights described here are more important than ever.
+            </p>
+          </div>
+        </div>
+      </header>
+
+      {/* ── Tab Nav ── */}
+      <nav style={{
+        background: "rgba(255,255,255,0.04)",
+        borderBottom: "1px solid rgba(200,150,12,0.25)",
+        display: "flex",
+        justifyContent: "center",
+        gap: "0",
+        padding: "0 1rem",
+        flexWrap: "wrap",
+      }}>
+        {tabs.map(tab => (
+          <button
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            style={{
+              background: "none",
+              border: "none",
+              borderBottom: activeTab === tab.id ? "3px solid #c8960c" : "3px solid transparent",
+              color: activeTab === tab.id ? "#c8960c" : "#8090a8",
+              padding: "1rem 1.5rem",
+              cursor: "pointer",
+              fontSize: "0.9rem",
+              fontFamily: "Georgia, serif",
+              letterSpacing: "0.5px",
+              fontWeight: activeTab === tab.id ? "700" : "400",
+              transition: "all 0.2s",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+
+      {/* ── Content ── */}
+      <main style={{ maxWidth: "900px", margin: "0 auto", padding: "2rem 1rem 4rem" }}>
+
+        {/* ─ RIGHTS TAB ─ */}
+        {activeTab === "rights" && (
+          <section>
+            <SectionHeader
+              title="Your 7 Core Legal Rights"
+              subtitle="These are real Pennsylvania and federal statutes—not suggestions. Each right comes with a red-flag to watch for."
+            />
+            {RIGHTS.map(r => (
+              <div key={r.id} style={{
+                background: "rgba(255,255,255,0.04)",
+                border: "1px solid rgba(200,150,12,0.2)",
+                borderRadius: "8px",
+                marginBottom: "1rem",
+                overflow: "hidden",
+                transition: "border-color 0.2s",
+              }}>
+                <button
+                  onClick={() => setExpandedRight(expandedRight === r.id ? null : r.id)}
+                  style={{
+                    width: "100%",
+                    background: "none",
+                    border: "none",
+                    padding: "1.2rem 1.5rem",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "1rem",
+                    cursor: "pointer",
+                    textAlign: "left",
+                  }}
+                >
+                  <span style={{ fontSize: "1.6rem", flexShrink: 0 }}>{r.icon}</span>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ color: "#f0e0a0", fontWeight: "700", fontSize: "1.05rem" }}>
+                      Right #{r.id}: {r.name}
+                    </div>
+                    <div style={{ color: "#6070a0", fontSize: "0.8rem", marginTop: "2px", fontFamily: "monospace" }}>
+                      {r.basis}
+                    </div>
+                  </div>
+                  <span style={{ color: "#c8960c", fontSize: "1.2rem", flexShrink: 0 }}>
+                    {expandedRight === r.id ? "▲" : "▼"}
+                  </span>
+                </button>
+                {expandedRight === r.id && (
+                  <div style={{ padding: "0 1.5rem 1.5rem", borderTop: "1px solid rgba(200,150,12,0.15)" }}>
+                    <p style={{ color: "#c0d0e0", lineHeight: "1.75", margin: "1rem 0" }}>{r.plain}</p>
+                    <div style={{
+                      background: "rgba(220,80,50,0.12)",
+                      border: "1px solid rgba(220,80,50,0.35)",
+                      borderRadius: "6px",
+                      padding: "0.8rem 1rem",
+                    }}>
+                      <span style={{ color: "#ff7755", fontWeight: "700", fontSize: "0.8rem", letterSpacing: "1px" }}>🚩 RED FLAG TO WATCH FOR</span>
+                      <p style={{ color: "#d0b0a0", margin: "4px 0 0", fontSize: "0.9rem", lineHeight: "1.6" }}>{r.redFlag}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {/* Key cost stats callout */}
+            <div style={{
+              marginTop: "2rem",
+              background: "rgba(200,150,12,0.08)",
+              border: "1px solid rgba(200,150,12,0.3)",
+              borderRadius: "8px",
+              padding: "1.5rem",
+            }}>
+              <h3 style={{ color: "#c8960c", margin: "0 0 1rem", fontSize: "1rem", letterSpacing: "1px", textTransform: "uppercase" }}>
+                📊 2026 Market Numbers You Should Know
+              </h3>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem" }}>
+                {[
+                  ["160,000+", "Pennsylvanians dropped coverage in 2026"],
+                  ["87%", "of provider directory listings contained at least one inaccuracy (PID audit)"],
+                  ["42%", "of external reviews under Act 146 reversed the carrier's denial"],
+                  ["88%", "provider/patient win rate in federal IDR disputes"],
+                  ["$210", "IDR filing fee (lowered Q4 2025)"],
+                  ["$50.1M", "in unjustified rate increases blocked by PID in 2026"],
+                ].map(([stat, label]) => (
+                  <div key={stat} style={{ textAlign: "center" }}>
+                    <div style={{ fontSize: "1.8rem", fontWeight: "700", color: "#c8960c" }}>{stat}</div>
+                    <div style={{ fontSize: "0.8rem", color: "#8090a8", lineHeight: "1.4" }}>{label}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ─ RED FLAGS TAB ─ */}
+        {activeTab === "redflags" && (
+          <section>
+            <SectionHeader
+              title="Quick Red-Flag Checklist"
+              subtitle="Scan your bills, EOBs, and denial letters against this table. One red flag is a reason to act."
+            />
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.9rem" }}>
+                <thead>
+                  <tr>
+                    {["Area", "✅ Compliant (Green Flag)", "🚩 Possible Violation (Red Flag)"].map(h => (
+                      <th key={h} style={{
+                        background: "rgba(200,150,12,0.2)",
+                        color: "#c8960c",
+                        padding: "0.8rem 1rem",
+                        textAlign: "left",
+                        fontFamily: "Georgia, serif",
+                        letterSpacing: "0.5px",
+                        fontSize: "0.85rem",
+                        borderBottom: "2px solid rgba(200,150,12,0.4)",
+                      }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {REDFLAGS.map((row, i) => (
+                    <tr key={row.area} style={{ background: i % 2 === 0 ? "rgba(255,255,255,0.02)" : "transparent" }}>
+                      <td style={{ padding: "0.9rem 1rem", color: "#f0e0a0", fontWeight: "700", fontSize: "0.85rem", borderBottom: "1px solid rgba(255,255,255,0.06)", verticalAlign: "top", whiteSpace: "nowrap" }}>
+                        {row.area}
+                      </td>
+                      <td style={{ padding: "0.9rem 1rem", color: "#88cc88", borderBottom: "1px solid rgba(255,255,255,0.06)", verticalAlign: "top", lineHeight: "1.5" }}>
+                        {row.green}
+                      </td>
+                      <td style={{ padding: "0.9rem 1rem", color: "#ff9977", borderBottom: "1px solid rgba(255,255,255,0.06)", verticalAlign: "top", lineHeight: "1.5" }}>
+                        {row.red}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ marginTop: "2rem", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem" }}>
+              <Callout color="rgba(80,160,100,0.15)" border="rgba(80,160,100,0.4)" icon="✅" title="If You See Green Flags">
+                Keep records anyway. Document good-faith compliance now so you have a baseline if things change mid-year after a network restructure (several PA carriers restructured in 2026).
+              </Callout>
+              <Callout color="rgba(220,80,50,0.12)" border="rgba(220,80,50,0.4)" icon="🚩" title="If You See Red Flags">
+                Don't wait. Pennsylvania Act 146 appeal deadlines are typically 30–180 days from a denial. Missed deadlines can forfeit your right to external review.
+              </Callout>
+            </div>
+          </section>
+        )}
+
+        {/* ─ SCENARIOS TAB ─ */}
+        {activeTab === "scenarios" && (
+          <section>
+            <SectionHeader
+              title="Real Situations. Exact Language. Next Steps."
+              subtitle="Each scenario below gives you the ready-to-use language to send your insurer—and tells you what to do if they still don't fix it."
+            />
+
+            <div style={{
+              background: "rgba(200,150,12,0.08)",
+              border: "1px solid rgba(200,150,12,0.3)",
+              borderRadius: "8px",
+              padding: "1rem 1.25rem",
+              marginBottom: "1.5rem",
+              fontSize: "0.9rem",
+              color: "#c0b090",
+              lineHeight: "1.6",
+            }}>
+              <strong style={{ color: "#c8960c" }}>How to use this section:</strong> Find your situation, copy the sample request, fill in the bracketed fields, and send it via your insurer's secure portal (get a confirmation number) or certified mail. Keep every response.
+            </div>
+
+            {SCENARIOS.map((s, i) => (
+              <div key={i} style={{
+                background: "rgba(255,255,255,0.04)",
+                border: "1px solid rgba(200,150,12,0.2)",
+                borderRadius: "8px",
+                marginBottom: "1rem",
+                overflow: "hidden",
+              }}>
+                <button
+                  onClick={() => setExpandedScenario(expandedScenario === i ? null : i)}
+                  style={{
+                    width: "100%",
+                    background: "none",
+                    border: "none",
+                    padding: "1.2rem 1.5rem",
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "1rem",
+                    cursor: "pointer",
+                    textAlign: "left",
+                  }}
+                >
+                  <span style={{
+                    background: "rgba(200,150,12,0.2)",
+                    color: "#c8960c",
+                    borderRadius: "50%",
+                    width: "32px", height: "32px",
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    fontWeight: "700", flexShrink: 0, fontSize: "0.9rem",
+                  }}>{i + 1}</span>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ color: "#f0e0a0", fontWeight: "700", fontSize: "1rem" }}>{s.scenario}</div>
+                    <div style={{ color: "#7080a0", fontSize: "0.85rem", marginTop: "2px" }}>{s.detail}</div>
+                  </div>
+                  <span style={{ color: "#c8960c", flexShrink: 0 }}>{expandedScenario === i ? "▲" : "▼"}</span>
+                </button>
+
+                {expandedScenario === i && (
+                  <div style={{ padding: "0 1.5rem 1.5rem", borderTop: "1px solid rgba(200,150,12,0.15)" }}>
+                    <div style={{
+                      background: "rgba(220,80,50,0.1)",
+                      border: "1px solid rgba(220,80,50,0.3)",
+                      borderRadius: "5px",
+                      padding: "0.7rem 1rem",
+                      marginBottom: "1rem",
+                      marginTop: "1rem",
+                    }}>
+                      <span style={{ color: "#ff7755", fontWeight: "700", fontSize: "0.78rem", letterSpacing: "1px" }}>LIKELY VIOLATION</span>
+                      <p style={{ margin: "4px 0 0", color: "#d0b0a0", fontSize: "0.88rem" }}>{s.violation}</p>
+                    </div>
+
+                    <p style={{ color: "#8090a8", fontSize: "0.82rem", fontStyle: "italic", margin: "0 0 6px", letterSpacing: "0.5px" }}>COPY-PASTE REQUEST TO YOUR INSURER:</p>
+                    <div style={{
+                      background: "rgba(0,0,0,0.4)",
+                      border: "1px solid rgba(200,150,12,0.25)",
+                      borderRadius: "6px",
+                      padding: "1rem 1.25rem",
+                      fontFamily: "Georgia, serif",
+                      fontSize: "0.9rem",
+                      color: "#c8d8e8",
+                      lineHeight: "1.7",
+                      marginBottom: "1rem",
+                    }}>
+                      {s.request}
+                    </div>
+
+                    <div style={{
+                      background: "rgba(80,120,200,0.1)",
+                      border: "1px solid rgba(80,120,200,0.3)",
+                      borderRadius: "5px",
+                      padding: "0.7rem 1rem",
+                    }}>
+                      <span style={{ color: "#88aadd", fontWeight: "700", fontSize: "0.78rem", letterSpacing: "1px" }}>➜ IF THEY DON'T FIX IT</span>
+                      <p style={{ margin: "4px 0 0", color: "#a0b8d0", fontSize: "0.88rem", lineHeight: "1.5" }}>{s.next}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {/* 5-step escalation ladder */}
+            <div style={{ marginTop: "2rem" }}>
+              <h3 style={{ color: "#c8960c", fontSize: "1rem", letterSpacing: "1px", textTransform: "uppercase", marginBottom: "1rem" }}>
+                The Escalation Ladder (Use in Order)
+              </h3>
+              {[
+                ["1", "Gather Evidence", "Bill, EOB, denial letter, screenshots of plan ads, written communications. Never send originals—send copies."],
+                ["2", "Internal Appeal", "Submit via insurer's portal. Deadline is typically 180 days from denial. Request a confirmation number."],
+                ["3", "External Review (Act 146)", "If internal appeal is denied, Pennsylvania mandates an independent review with a 45-day decision deadline. Request this in writing."],
+                ["4", "PID Complaint", "File at insurance.pa.gov or call 1-877-881-6388. The PID has rate-approval authority and has blocked $50.1M in unjustified increases in 2026 alone."],
+                ["5", "Federal IDR or CMS Complaint", "For balance-billing disputes or Medicare/Medicaid issues. IDR filing fee is $210. Provider/patient win rate is 88%."],
+              ].map(([num, step, desc]) => (
+                <div key={num} style={{ display: "flex", gap: "1rem", marginBottom: "0.75rem" }}>
+                  <div style={{
+                    background: "rgba(200,150,12,0.25)",
+                    color: "#c8960c",
+                    fontWeight: "700",
+                    width: "32px", height: "32px",
+                    borderRadius: "50%",
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    flexShrink: 0, fontSize: "0.9rem",
+                  }}>{num}</div>
+                  <div>
+                    <span style={{ color: "#f0e0a0", fontWeight: "700" }}>{step}:</span>
+                    <span style={{ color: "#9090b0", marginLeft: "6px", fontSize: "0.9rem", lineHeight: "1.5" }}>{desc}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* ─ RESOURCES TAB ─ */}
+        {activeTab === "resources" && (
+          <section>
+            <SectionHeader
+              title="Who to Call. Right Now."
+              subtitle="Verified Pennsylvania and federal contacts as of June 2026. Always confirm hours before calling."
+            />
+
+            {RESOURCES.map((r, i) => (
+              <div key={i} style={{
+                background: "rgba(255,255,255,0.04)",
+                border: "1px solid rgba(200,150,12,0.2)",
+                borderRadius: "8px",
+                padding: "1.25rem 1.5rem",
+                marginBottom: "1rem",
+                display: "grid",
+                gridTemplateColumns: "1fr auto",
+                gap: "1rem",
+                alignItems: "start",
+              }}>
+                <div>
+                  <div style={{ color: "#f0e0a0", fontWeight: "700", fontSize: "1rem", marginBottom: "4px" }}>{r.org}</div>
+                  <div style={{ color: "#8090a8", fontSize: "0.88rem", marginBottom: "8px" }}>{r.service}</div>
+                  <div style={{ color: "#c8960c", fontSize: "0.9rem" }}>📞 {r.phone}</div>
+                </div>
+                <a
+                  href={r.web}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    background: "rgba(200,150,12,0.15)",
+                    border: "1px solid rgba(200,150,12,0.4)",
+                    color: "#c8960c",
+                    padding: "6px 14px",
+                    borderRadius: "4px",
+                    textDecoration: "none",
+                    fontSize: "0.82rem",
+                    whiteSpace: "nowrap",
+                    fontFamily: "Georgia, serif",
+                  }}
+                >
+                  Visit →
+                </a>
+              </div>
+            ))}
+
+            {/* Disclaimer */}
+            <div style={{
+              marginTop: "2.5rem",
+              background: "rgba(255,255,255,0.03)",
+              border: "1px solid rgba(255,255,255,0.1)",
+              borderRadius: "8px",
+              padding: "1.25rem 1.5rem",
+              fontSize: "0.82rem",
+              color: "#6070a0",
+              lineHeight: "1.7",
+            }}>
+              <strong style={{ color: "#8090a8" }}>Disclaimer:</strong> This guide is for informational purposes only and does not constitute legal advice. Pennsylvania regulations change; always verify the latest rules with the Pennsylvania Insurance Department (insurance.pa.gov) or a licensed attorney before acting. Statutes cited were active as of June 2026 based on PID guidance and publicly available regulatory documents.
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* ── Footer ── */}
+      <footer style={{
+        borderTop: "1px solid rgba(200,150,12,0.2)",
+        padding: "1.5rem",
+        textAlign: "center",
+        fontSize: "0.8rem",
+        color: "#506080",
+      }}>
+        Pennsylvania Health Insurance Consumer Rights Guide · June 2026 Edition · For informational use only · Verify all contacts before use
+      </footer>
+    </div>
+  );
+}
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
+
+function SectionHeader({ title, subtitle }) {
+  return (
+    <div style={{ marginBottom: "1.75rem" }}>
+      <h2 style={{
+        color: "#f0e0a0",
+        fontSize: "1.4rem",
+        fontWeight: "700",
+        margin: "0 0 0.5rem",
+        borderBottom: "2px solid rgba(200,150,12,0.3)",
+        paddingBottom: "0.5rem",
+      }}>{title}</h2>
+      <p style={{ color: "#7080a0", margin: "0", fontSize: "0.95rem", lineHeight: "1.6" }}>{subtitle}</p>
+    </div>
+  );
+}
+
+function Callout({ color, border, icon, title, children }) {
+  return (
+    <div style={{
+      background: color,
+      border: `1px solid ${border}`,
+      borderRadius: "8px",
+      padding: "1.1rem 1.25rem",
+    }}>
+      <div style={{ fontWeight: "700", marginBottom: "6px", color: "#e0d0b0" }}>{icon} {title}</div>
+      <p style={{ margin: 0, fontSize: "0.88rem", color: "#9090b0", lineHeight: "1.6" }}>{children}</p>
+    </div>
+  );
+}
